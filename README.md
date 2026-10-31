@@ -29,9 +29,6 @@ This menu allows you to fully customize the design of the extension for yourself
 ## Middle-click copy
 Middle-click (scroll wheel) on any service copies its URL to clipboard. Green flash confirms the copy.
 
-## Dead sites scanner
-Automatic detection of unavailable sites. Results cached for 2 days. Sites returning 3xx redirects or blocked by CSP are automatically offered to open in a new tab.
-
 ## Smart iframe detection
 - Sites with external CSP-restricted scripts detected and cached
 - Redirect chains (301/302) detected and handled

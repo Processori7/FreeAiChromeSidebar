@@ -41,6 +41,10 @@
     }
   
     li {
+      /* Панель рендерит только видимые карточки: 559 элементов с тенью
+         больше не участвуют в первой отрисовке */
+      content-visibility: auto;
+      contain-intrinsic-size: auto 100px;
       display: inline-flex; /* Используем inline-flex для колонок */
       justify-content: center; /* Центрируем по горизонтали */
       align-items: center; /* Центрируем по вертикали */

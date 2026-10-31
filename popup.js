@@ -87,21 +87,32 @@ document.addEventListener("DOMContentLoaded", function () {
     } catch {}
   }
 
+  // Запись в chrome.storage склеивается в один вызов: раньше на каждый
+  // проверенный сайт уходило отдельное IPC-сообщение, и скан из сотен
+  // сайтов упирался в лимит записи хранилища.
+  var _extStoragePending = null;
+  var _extStorageTimer = 0;
+  function persistToExtStorage(payload) {
+    _extStoragePending = Object.assign(_extStoragePending || {}, payload);
+    clearTimeout(_extStorageTimer);
+    _extStorageTimer = setTimeout(flushExtStorage, 1200);
+  }
+  function flushExtStorage() {
+    clearTimeout(_extStorageTimer);
+    if (!_extStoragePending) return;
+    var payload = _extStoragePending;
+    _extStoragePending = null;
+    try { browserAPI.storage.local.set(payload); } catch {}
+  }
+
   function saveFrameCache() {
     try {
       localStorage.setItem('frameCheckCache', JSON.stringify([...frameCache.entries()]));
     } catch {}
-    try {
-      browserAPI.storage.local.set({ frameCheckCache: [...frameCache.entries()] });
-    } catch {}
+    persistToExtStorage({ frameCheckCache: [...frameCache.entries()] });
   }
 
   loadFrameCache();
-
-  const DEAD_SITE_EXPIRY = 2 * 24 * 60 * 60 * 1000;
-  const deadSites = new Map();
-  const healthySites = new Map();
-  var lastScan = 0;
 
   var KNOWN_UNFRAMABLE = new Set([
     'https://www.xdash.ai',
@@ -117,124 +128,6 @@ document.addEventListener("DOMContentLoaded", function () {
     'https://kagi.com',
     'https://huggingface.co'
   ]);
-
-  function loadLastScan() {
-    try {
-      var s = localStorage.getItem('lastScan');
-      if (s) lastScan = parseInt(s, 10) || 0;
-    } catch {}
-  }
-
-  function loadDeadSites() {
-    try {
-      var stored = localStorage.getItem('deadSites');
-      if (stored) {
-        var now = Date.now();
-        JSON.parse(stored).forEach(function (_a) {
-          var url = _a[0], val = _a[1];
-          if (typeof val === 'object' && val !== null && now - val.checkedAt < DEAD_SITE_EXPIRY) {
-            deadSites.set(url, val);
-          }
-        });
-      }
-    } catch {}
-  }
-
-  function saveDeadSites() {
-    try {
-      localStorage.setItem('deadSites', JSON.stringify([...deadSites.entries()]));
-    } catch {}
-    try {
-      browserAPI.storage.local.set({ deadSites: [...deadSites.entries()] });
-    } catch {}
-  }
-
-  function loadHealthySites() {
-    try {
-      var stored = localStorage.getItem('healthySites');
-      if (stored) {
-        var now = Date.now();
-        JSON.parse(stored).forEach(function (_a) {
-          var url = _a[0], ts = _a[1];
-          if (now - ts < DEAD_SITE_EXPIRY) healthySites.set(url, ts);
-        });
-      }
-    } catch {}
-  }
-
-  function saveHealthySites() {
-    try {
-      localStorage.setItem('healthySites', JSON.stringify([...healthySites.entries()]));
-    } catch {}
-    try {
-      browserAPI.storage.local.set({ healthySites: [...healthySites.entries()] });
-    } catch {}
-  }
-
-  function markSiteDead(url, reason) {
-    deadSites.set(url, { reason: reason, checkedAt: Date.now() });
-    healthySites.delete(url);
-    saveDeadSites();
-    saveHealthySites();
-    var li = document.querySelector('[data-website="' + url.replace(/"/g, '\\"') + '"]');
-    if (li) li.style.display = 'none';
-    console.warn('Dead site [' + reason + ']: ' + url);
-  }
-
-  function markSiteHealthy(url) {
-    healthySites.set(url, Date.now());
-    deadSites.delete(url);
-    saveHealthySites();
-    saveDeadSites();
-  }
-
-  function hideDeadSites(silent) {
-    var found = [];
-    deadSites.forEach(function (entry, url) {
-      var li = document.querySelector('[data-website="' + url.replace(/"/g, '\\"') + '"]');
-      if (li) {
-        li.style.display = 'none';
-        found.push(url);
-      }
-    });
-    if (found.length && !silent) {
-      console.warn('=== Dead/broken sites (' + found.length + ') ===');
-      console.group('Dead sites');
-      found.forEach(function (url) {
-        console.warn(url + ' [' + deadSites.get(url).reason + ']');
-      });
-      console.groupEnd();
-    }
-  }
-
-  function wipeDeadSites() {
-    deadSites.clear();
-    healthySites.clear();
-    try { localStorage.removeItem('deadSites'); } catch {}
-    try { localStorage.removeItem('healthySites'); } catch {}
-    try { browserAPI.storage.local.remove('deadSites'); } catch {}
-    try { browserAPI.storage.local.remove('healthySites'); } catch {}
-    document.querySelectorAll('li[data-website]').forEach(function(li) { li.style.display = ''; });
-    console.log('DeadSites wiped');
-  }
-
-  loadDeadSites();
-  loadHealthySites();
-  loadLastScan();
-
-  async function checkSiteContent(url) {
-    try {
-      var resp = await fetch(url, { method: 'GET', headers: { 'Range': 'bytes=0-4096' } });
-      if (resp.status === 404 || resp.status === 410 || resp.status >= 500) return 'HTTP ' + resp.status;
-      var text = (await resp.text()).slice(0, 4096);
-      var low = text.toLowerCase();
-      if (low.includes('this space is currently paused') || low.includes('space is paused') || low.includes('deploy paused')) return 'Space paused';
-      if (low.includes('404 not found') || low.includes('page not found') || low.includes('site not found')) return 'Not found';
-      if (low.includes('could not be found') || low.includes('this page could not be loaded')) return 'Not found';
-      if (low.includes('this page is not available') || low.includes('this site is not available')) return 'Not available';
-    } catch {}
-    return null;
-  }
 
   function parseFrameHeaders(response) {
     const xfo = response.headers.get('X-Frame-Options');
@@ -254,6 +147,8 @@ document.addEventListener("DOMContentLoaded", function () {
     return true;
   }
 
+  // Сайт проверяется один раз — в момент клика, а не фоновым обходом всех
+  // 559 адресов. Результат кэшируется в frameCache.
   async function canFrameWebsite(url) {
     const cached = frameCache.get(url);
     if (cached !== undefined) return cached;
@@ -268,58 +163,40 @@ document.addEventListener("DOMContentLoaded", function () {
     const timer = setTimeout(() => controller.abort(), 3000);
 
     try {
-      if (!deadSites.has(url)) {
-        let resp = await fetch(url, { method: 'HEAD', signal: controller.signal, redirect: 'manual' });
+      let resp = await fetch(url, { method: 'HEAD', signal: controller.signal, redirect: 'manual' });
+      if (resp.type === 'opaqueredirect' || (resp.status >= 300 && resp.status < 400)) {
+        frameCache.set(url, false);
+        saveFrameCache();
+        return false;
+      }
+      var gotBody = false;
+      if (resp.status === 405) {
+        resp = await fetch(url, { method: 'GET', signal: controller.signal, redirect: 'manual' });
         if (resp.type === 'opaqueredirect' || (resp.status >= 300 && resp.status < 400)) {
           frameCache.set(url, false);
           saveFrameCache();
           return false;
         }
-        var gotBody = false;
-        if (resp.status === 405) {
-          resp = await fetch(url, { method: 'GET', signal: controller.signal, redirect: 'manual' });
-          if (resp.type === 'opaqueredirect' || (resp.status >= 300 && resp.status < 400)) {
-            frameCache.set(url, false);
-            saveFrameCache();
-            return false;
-          }
-          gotBody = true;
-        }
-        if (resp.status >= 400) {
-          markSiteDead(url, 'HTTP ' + resp.status);
+        gotBody = true;
+      }
+      if (resp.status >= 400) {
+        frameCache.set(url, false);
+        saveFrameCache();
+        return false;
+      }
+      if (gotBody) {
+        var text = await resp.text();
+        var stripped = text.replace(/<[^>]+>/g, '').trim();
+        if (stripped.length < 20) {
           frameCache.set(url, false);
           saveFrameCache();
           return false;
         }
-        if (gotBody) {
-          var text = await resp.text();
-          var low = text.toLowerCase();
-          if (low.includes('this space is currently paused') || low.includes('deploy paused')) {
-            markSiteDead(url, 'Space paused');
-            frameCache.set(url, false);
-            saveFrameCache();
-            return false;
-          }
-          if (low.includes('404 not found') || low.includes('page not found')) {
-            markSiteDead(url, 'Not found');
-            frameCache.set(url, false);
-            saveFrameCache();
-            return false;
-          }
-          var stripped = text.replace(/<[^>]+>/g, '').trim();
-          if (stripped.length < 20) {
-            frameCache.set(url, false);
-            saveFrameCache();
-            return false;
-          }
-        }
-        const result = parseFrameHeaders(resp);
-        frameCache.set(url, result);
-        saveFrameCache();
-        if (result) markSiteHealthy(url);
-        return result;
       }
-      return false;
+      const result = parseFrameHeaders(resp);
+      frameCache.set(url, result);
+      saveFrameCache();
+      return result;
     } catch {
       frameCache.set(url, false);
       saveFrameCache();
@@ -327,72 +204,6 @@ document.addEventListener("DOMContentLoaded", function () {
     } finally {
       clearTimeout(timer);
     }
-  }
-
-  async function scanDeadSites() {
-    console.log('Scan: starting...');
-    var items = document.querySelectorAll('li[data-website]');
-    var total = items.length;
-    console.log('Scan: found ' + total + ' items');
-    if (!total) { console.log('Scan: no items found'); return; }
-    var chunk = 20, delay = 200, i = 0;
-    var checked = 0, deadCount = 0;
-
-    var next = async function () {
-      try {
-        var batch = [].slice.call(items, i, i + chunk);
-        i += chunk;
-        var urls = [];
-        for (var j = 0; j < batch.length; j++) {
-          var u = batch[j].getAttribute('data-website');
-          if (u) urls.push(u);
-        }
-        checked += urls.length;
-        if (urls.length === 0) {
-          saveDeadSites();
-          saveHealthySites();
-          if (i < items.length) setTimeout(next, delay);
-          else {
-            lastScan = Date.now();
-            try { localStorage.setItem('lastScan', lastScan); } catch {}
-            try { browserAPI.storage.local.set({ lastScan: lastScan }); } catch {}
-            console.log('Scan: finished. ' + deadCount + ' dead sites of ' + checked + ' checked');
-          }
-          return;
-        }
-        await Promise.all(urls.map(async function (url) {
-          if (deadSites.has(url) || healthySites.has(url)) return;
-          var idx = checked - urls.length + urls.indexOf(url) + 1;
-          console.log('Scan: [' + idx + '/' + total + '] ' + url);
-          try {
-            var r = await Promise.race([
-              fetch(url, { method: 'HEAD' }),
-              new Promise(function (_, reject) { setTimeout(reject, 5000); })
-            ]);
-            if (r.status >= 400) { console.log('  -> DEAD (HTTP ' + r.status + ')'); markSiteDead(url, 'HTTP ' + r.status); deadCount++; return; }
-            try {
-              var reason = await Promise.race([
-                checkSiteContent(url),
-                new Promise(function (_, reject) { setTimeout(reject, 5000); })
-              ]);
-              if (reason) { console.log('  -> DEAD (' + reason + ')'); markSiteDead(url, reason); deadCount++; return; }
-            } catch (e) {}
-            markSiteHealthy(url);
-          } catch (e) { console.log('  -> ERROR (skipped)'); }
-        }));
-        saveDeadSites();
-        saveHealthySites();
-        console.log('Scan: ' + checked + '/' + total + ' checked, ' + deadCount + ' dead');
-      if (i < items.length) setTimeout(next, delay);
-      else {
-        lastScan = Date.now();
-        try { localStorage.setItem('lastScan', lastScan); } catch {}
-        try { browserAPI.storage.local.set({ lastScan: lastScan }); } catch {}
-        console.log('Scan: finished. ' + deadCount + ' dead sites of ' + checked + ' checked');
-      }
-      } catch (e) { console.error('Scan batch error:', e); }
-    };
-    next().catch(function (e) { console.error('Scan fatal:', e); });
   }
 
   async function countElements()
@@ -532,6 +343,24 @@ window.onload = () => {
 
 // Добавляем обработчик события для чекбокса
 NewYearTheme.addEventListener("change", updateTheme);
+
+var UPDATE_CHECK_KEY = 'lastUpdateCheck';
+var UPDATE_CHECK_TTL = 24 * 60 * 60 * 1000;
+
+// Раньше запрос к api.github.com уходил при каждом открытии панели.
+function scheduleUpdateCheck() {
+    try {
+        var last = parseInt(localStorage.getItem(UPDATE_CHECK_KEY) || '0', 10) || 0;
+        if (Date.now() - last < UPDATE_CHECK_TTL) return;
+    } catch (e) {}
+    var run = function () {
+        Promise.resolve(checkForUpdates()).catch(function () {}).then(function () {
+            try { localStorage.setItem(UPDATE_CHECK_KEY, String(Date.now())); } catch (e) {}
+        });
+    };
+    if (window.requestIdleCallback) requestIdleCallback(run, { timeout: 4000 });
+    else setTimeout(run, 2500);
+}
 
 // Функция для проверки обновлений
 async function checkForUpdates() {
@@ -1084,8 +913,6 @@ function performSearch(query, exactMatch = false) {
       item.style.display = "";
       item.style.order = "";
     });
-    // Скрываем dead-сайты из общего списка
-    hideDeadSites(true);
     return;
   }
 
@@ -1227,22 +1054,38 @@ function calculateProximityBonus(words, text) {
   return bonus;
 }
 
-searchInput.addEventListener('input', function() {
-  const query = searchInput.value.trim();
-  
+// Раньше на каждое нажатие клавиши пересчитывались подсказки и оценки
+// релевантности по всем 559 карточкам (regex на каждое слово + запись стилей).
+var searchTimer = 0;
+var pendingQuery = null;
+
+function runSearch(query) {
+  pendingQuery = null;
   if (query.length >= 2) {
     const suggestions = generateSuggestions(query);
     showSuggestions(suggestions);
   } else {
     searchSuggestions.style.display = 'none';
   }
-  
-  // Выполняем поиск
   performSearch(query);
+}
+
+function flushSearch() {
+  if (pendingQuery === null) return;
+  clearTimeout(searchTimer);
+  runSearch(pendingQuery);
+}
+
+searchInput.addEventListener('input', function() {
+  const query = searchInput.value.trim();
+  pendingQuery = query;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(function () { runSearch(query); }, 90);
 });
 
 // Обработка навигации с клавиатуры
 searchInput.addEventListener('keydown', function(e) {
+  if (e.key === 'Enter') flushSearch();
   if (searchSuggestions.style.display === 'none') return;
   
   switch(e.key) {
@@ -1474,8 +1317,8 @@ applyTranslations();
 
   function initializePage() {
     saveOriginalOrder()
-    // Сохраняем исходный порядок элементов при загрузке страницы
-    originalContent = document.body.innerHTML;
+    // Снимок DOM больше не сериализуется при каждом запуске панели:
+    // он делается лениво, непосредственно перед заменой DOM на iframe.
 
     // Восстанавливаем состояние избранного при инициализации страницы
     loadFavorites();
@@ -1562,16 +1405,7 @@ applyTranslations();
 
       currentWebsite = website;
       localStorage.setItem('currentWebsite', currentWebsite);
-      if (deadSites.has(website)) {
-        var deadReason = deadSites.get(website).reason;
-        var msg = 'Site is dead (' + deadReason + '): ' + website;
-        console.warn(msg);
-        var text = await translateText('Этот сайт недоступен (' + deadReason + '), открыть всё равно в новой вкладке?', 'ru');
-        var answer = userLang.startsWith('ru')
-          ? confirm('Сайт недоступен (' + deadReason + '). Открыть в новой вкладке?')
-          : confirm(text);
-        if (answer) window.open(website, '_blank');
-      } else if (openInNewTab.checked) {
+      if (openInNewTab.checked) {
         window.open(website, '_blank');
       } else {
         if (!(await canFrameWebsite(website))) {
@@ -1584,6 +1418,7 @@ applyTranslations();
           }
         } else {
           localStorage.setItem('scrollPos', window.scrollY || document.documentElement.scrollTop || 0);
+          if (!originalContent) originalContent = document.body.innerHTML;
           document.body.innerHTML = '';
           let iframe = document.createElement("iframe");
           iframe.id = "websiteFrame";
@@ -2257,6 +2092,8 @@ applyTranslations();
       "https://lucidquery.com/":"Сервис предоставляет доступ к различным LLM моделям",
       "https://tokenfactory.nebius.com/playground":"Сервис предоставляет доступ к различным LLM моделям",
       "https://opencode.ai/":"Документация по использованию Opencode CLI, это агент для написания кода и помощи в отладке",
+      "https://www.workbuddy.ai/":"IDE с возможностью бесплатно использовать LLM и не только",
+      "https://zro.moonmath.ai/":"Предоставляет API с бесплатными LLM моделями",
       "https://skillsmp.com/":"Сборник различных скилов для ИИ",
       "https://github.com/IridiumIO/CompactGUI":"CompactGUI - инструмент для сжатия файлов без потери качества и ускорения работы системы",
       "https://github.com/blader/humanizer-ai-text":"Скилл для очелавечивания ИИ текста",
@@ -2700,34 +2537,14 @@ const defaultTheme = {
 
 
 
-  browserAPI.storage.local.get(['deadSites', 'healthySites', 'frameCheckCache', 'translationCaches', 'translatedDescriptions', 'lastScan'], function (result) {
+  browserAPI.storage.local.get(['frameCheckCache', 'translationCaches', 'translatedDescriptions'], function (result) {
     try {
       var now = Date.now();
-
-      if (result.deadSites && deadSites.size === 0) {
-        result.deadSites.forEach(function (_a) {
-          var url = _a[0], val = _a[1];
-          if (typeof val === 'object' && val !== null && now - val.checkedAt < DEAD_SITE_EXPIRY) {
-            deadSites.set(url, val);
-          }
-        });
-      }
-
-      if (result.healthySites && healthySites.size === 0) {
-        result.healthySites.forEach(function (_a) {
-          var url = _a[0], ts = _a[1];
-          if (now - ts < DEAD_SITE_EXPIRY) healthySites.set(url, ts);
-        });
-      }
 
       if (result.frameCheckCache && frameCache.size === 0) {
         result.frameCheckCache.forEach(function (_a) {
           frameCache.set(_a[0], _a[1]);
         });
-      }
-
-      if (result.lastScan && lastScan === 0) {
-        lastScan = parseInt(result.lastScan, 10) || 0;
       }
 
       if (result.translationCaches) {
@@ -2738,29 +2555,8 @@ const defaultTheme = {
         });
       }
 
-      hideDeadSites();
-      var scanExpired = (Date.now() - lastScan) > DEAD_SITE_EXPIRY;
-      if (scanExpired) {
-        var allCached = true;
-        var scanItems = document.querySelectorAll('li[data-website]');
-        for (var si = 0; si < scanItems.length; si++) {
-          var su = scanItems[si].getAttribute('data-website');
-          if (su && !deadSites.has(su) && !healthySites.has(su)) { allCached = false; break; }
-        }
-        if (allCached) {
-          lastScan = Date.now();
-          try { localStorage.setItem('lastScan', lastScan); } catch {}
-          try { browserAPI.storage.local.set({ lastScan: lastScan }); } catch {}
-          console.log('Scan: skipped (all sites cached)');
-        } else {
-          scanDeadSites();
-        }
-      } else {
-        console.log('Scan: skipped (last scan within 2 days)');
-      }
-
       setTimeout(function () {
-        checkForUpdates();
+        scheduleUpdateCheck();
         countElements();
         initializeThemeListeners();
         if (!userLang.startsWith('ru') && advancedSearch.checked) {

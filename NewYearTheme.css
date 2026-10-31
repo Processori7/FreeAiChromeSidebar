@@ -1,4 +1,7 @@
-body {
+/* Снегопад включается только вместе с новогодней темой: раньше браузер
+   тянул три внешние картинки и крутил бесконечную анимацию при каждом
+   открытии панели, даже когда тема выключена. */
+body.snow {
     background-image: url('https://sitespectr.ru/test/sneg/img/snow.png'), 
                       url('https://sitespectr.ru/test/sneg/img/snow3.png'), 
                       url('https://sitespectr.ru/test/sneg/img/snow2.png');
