@@ -1797,7 +1797,7 @@ applyTranslations();
       "https://focalml.com/":"Платформа для создавания собственных телешоу и фильмов с помощью искусственного интеллекта",
       "https://www.zarla.com/":"Конструктор веб-сайтов",
       "https://huggingface.co/spaces/OAOA/InvSR":"Сервис для улучшения изображений",
-      "http://multimodalart-stable-cascade.hf.space/":"Бесплатный сервис , который позволяет генерировать изображения",
+      "https://multimodalart-stable-cascade.hf.space/":"Бесплатный сервис , который позволяет генерировать изображения",
       "https://www.hotbot.com":"Бесплатный сервис для общения с ИИ",
       "https://free-ai-chat.com/en/model/o1-mini":"Бесплатный сервис для общения с различными LLM",
       "https://suno.com/me":"Бесплатный сервис для генерации музыки",
