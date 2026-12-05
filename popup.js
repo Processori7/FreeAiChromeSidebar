@@ -2145,7 +2145,17 @@ applyTranslations();
       "https://artbot.site/create":"Бесплатный генератор изображений",
       "https://www.verdent.ai/":"Среда разработки с интегрированными функциями ИИ и несколькими параллельными агентами, есть бесплатный пробный период, необходима установка и авторизация",
       "https://zsky.ai/":"Бесплатная платформа для генерации видео и изображений с ИИ, безлимитная генерация на бесплатном тарифе",
-      "https://www.tools-ai.online/":"Каталог ИИ-инструментов для различных задач"
+      "https://www.tools-ai.online/":"Каталог ИИ-инструментов для различных задач",
+      "https://argoai.top/":"Бесплатный ИИ-бот с собственным облачным компьютером",
+      "https://imagefree.net/":"Бесплатная генерация изображений без регистрации",
+      "https://apisfreellm.com/":"ИИ-чат без цензуры с бесплатным API без регистрации",
+      "https://solana.ai/chat":"Бесплатный чат с Kimi K3.1 Pro, DeepSeek V4.1 Flash и GLM 5.3",
+      "https://aifreeforever.com/":"Каталог бесплатных сервисов с ИИ, могут быть ограничения",
+      "https://github.com/mukul975/Anthropic-Cybersecurity-Skills":"Набор скиллов для проверки безопасности созданных приложений в реальном времени",
+      "https://www.gptuncensored.ai/chat":"ИИ-чат без цензуры",
+      "https://notrack.ai/chat":"ИИ-чат без цензуры без отслеживания",
+      "https://uncensored-ai-free.pages.dev/":"Бесплатный ИИ-чат без цензуры",
+      "https://lumo.proton.me/guest":"Бесплатный ИИ-чат Lumo от Proton, гостевой доступ"
   };   
 
 function applyTheme(backgroundColor, textColor, liColor, liTextColor, tooltipBgColor, fontFamily, headingFontSize, itemFontSize, tooltipFontSize) { 
